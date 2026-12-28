@@ -20,13 +20,20 @@ a Python gets as far as saying so: no syntax here that an old one lacks.
 import os
 import sys
 
+BIN = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.dirname(BIN)
+
 if sys.version_info < (3, 11):  # noqa: UP036  (said by the Python that is too old)
+    # The python3 of macOS is 3.9: every command then runs on the venv's Python
+    # (which is never sent here again, however old it is).
+    venv = os.path.join(REPO, ".venv")
+    if os.path.isfile(os.path.join(venv, "bin", "python")) and sys.prefix != venv:
+        python = os.path.join(venv, "bin", "python")
+        os.execv(python, [python, os.path.realpath(__file__)] + sys.argv[1:])  # noqa: S606
     this = ".".join(str(part) for part in sys.version_info[:2])
     sys.stderr.write("agent-sessions needs Python 3.11 or newer (this is " + this + ")\n")
     sys.exit(1)
 
-BIN = os.path.dirname(os.path.realpath(__file__))
-REPO = os.path.dirname(BIN)
 SRC = os.path.join(REPO, "src")
 VENV_PYTHONS = (
     os.path.join(REPO, ".venv", "bin", "python"),

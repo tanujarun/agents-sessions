@@ -4,8 +4,9 @@ Interface: ``list_mounts()`` (the filesystems worth searching, each with the
 UUID and the label of its filesystem when the system tells them),
 ``mount_points()`` (every mountpoint, so a walk can stop at them),
 ``find_mount()``, ``volume_state()`` (is a volume mounted, attached or
-absent), ``mount_volume()`` and ``identity_from_mount_point()``. The
-implementation below is the Linux one. ``AGENT_SESSIONS_MOUNTS`` (a JSON list
+absent), ``mount_volume()`` and ``identity_from_mount_point()``. There is a
+Linux implementation and, chosen by ``PLATFORM``, a macOS one (the section
+"macOS" below). ``AGENT_SESSIONS_MOUNTS`` (a JSON list
 of ``{"path", "label"}``, optionally with ``fstype``, ``device``, ``uuid``
 and ``fs_label``) replaces the system's answer in tests.
 
@@ -15,13 +16,15 @@ mount is on. Where those directories do not exist (a container, another
 system) every mount simply has no UUID and no filesystem label.
 
 ``mount_volume`` is the one place outside ``launch`` that starts a program:
-``udisksctl mount``, through the module-level hook ``starter`` (called as
-``starter(argv)``, returns the started process), which tests replace.
+``udisksctl mount`` (``diskutil mount`` on macOS), through the module-level
+hook ``starter`` (called as ``starter(argv)``, returns the started process),
+which tests replace.
 """
 
 from __future__ import annotations
 
 import atexit
+import ctypes
 import dataclasses
 import json
 import os
@@ -31,6 +34,7 @@ import stat
 import subprocess
 import sys
 import threading
+import uuid as uuid_mod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -38,13 +42,15 @@ from . import textsafe
 from .errors import MountFailed
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from .fsutil import StrPath
 
 ENV = "AGENT_SESSIONS_MOUNTS"
 MOUNTINFO = "/proc/self/mountinfo"
-NATIVE_LABEL = "Linux"
+PLATFORM = sys.platform  # which implementation answers; the tests of the Linux one set it
+MACOS = "darwin"
+NATIVE_LABEL = "macOS" if PLATFORM == MACOS else "Linux"
 # udev's links to every block device that holds a filesystem, by the
 # filesystem's UUID and by its label.
 DEV_BY_UUID = "/dev/disk/by-uuid"
@@ -197,7 +203,7 @@ def _override() -> list[Mount] | None:
 
 
 def _read_mountinfo() -> str:
-    if not sys.platform.startswith("linux"):
+    if not PLATFORM.startswith("linux"):
         return ""
     try:
         with open(MOUNTINFO, encoding="utf-8", errors="surrogateescape") as fh:
@@ -212,6 +218,8 @@ def list_mounts() -> list[Mount]:
     override = _override()
     if override is not None:
         return override
+    if PLATFORM == MACOS:
+        return macos_mounts(_macos_table(), _macos_uuid)
     return _identified(parse_mountinfo(_read_mountinfo()))
 
 
@@ -220,6 +228,8 @@ def mount_points() -> set[str]:
     override = _override()
     if override is not None:
         return {m.path for m in override}
+    if PLATFORM == MACOS:
+        return {path for path, _fstype, _source, _flags in _macos_table()}
     return set(_entries(_read_mountinfo()))
 
 
@@ -233,6 +243,121 @@ def find_mount(path: StrPath, mounts: Iterable[Mount]) -> Mount | None:
             if best is None or len(mount.path) > len(best.path):
                 best = mount
     return best
+
+
+# --- macOS --------------------------------------------------------------------
+#
+# The mount table and the volume UUIDs come from the C library (getfsstat(2),
+# getattrlist(2)); no program is run for them. The UUID is the one ``diskutil
+# info`` prints as "Volume UUID" and ``diskutil mount`` takes.
+#
+# ``/`` is a sealed snapshot of the system. The user's files are on the Data
+# volume, which shows through it (``/Users``, ``/Library``, ``/opt``...), so
+# one walk from ``/`` sees both and the volumes below ``/System/Volumes`` are
+# never walked themselves.
+
+DISKUTIL = "diskutil"
+MACOS_DATA = "/System/Volumes/Data"
+MACOS_SYSTEM_TREE = "/System/Volumes"
+_MNT_DONTBROWSE = 0x00100000  # <sys/mount.h>: not for the user to see
+_MNT_NOWAIT = 2  # what is known already: an unreachable network mount cannot block
+
+
+class _Statfs(ctypes.Structure):
+    """``struct statfs`` of <sys/mount.h> (64-bit inodes)."""
+
+    _fields_ = (
+        ("f_bsize", ctypes.c_uint32),
+        ("f_iosize", ctypes.c_int32),
+        ("f_blocks", ctypes.c_uint64),
+        ("f_bfree", ctypes.c_uint64),
+        ("f_bavail", ctypes.c_uint64),
+        ("f_files", ctypes.c_uint64),
+        ("f_ffree", ctypes.c_uint64),
+        ("f_fsid", ctypes.c_int32 * 2),
+        ("f_owner", ctypes.c_uint32),
+        ("f_type", ctypes.c_uint32),
+        ("f_flags", ctypes.c_uint32),
+        ("f_fssubtype", ctypes.c_uint32),
+        ("f_fstypename", ctypes.c_char * 16),
+        ("f_mntonname", ctypes.c_char * 1024),
+        ("f_mntfromname", ctypes.c_char * 1024),
+        ("f_flags_ext", ctypes.c_uint32),
+        ("f_reserved", ctypes.c_uint32 * 7),
+    )
+
+
+class _Attrlist(ctypes.Structure):
+    """``struct attrlist`` of <sys/attr.h>."""
+
+    _fields_ = (
+        ("bitmapcount", ctypes.c_uint16),
+        ("reserved", ctypes.c_uint16),
+        ("commonattr", ctypes.c_uint32),
+        ("volattr", ctypes.c_uint32),
+        ("dirattr", ctypes.c_uint32),
+        ("fileattr", ctypes.c_uint32),
+        ("forkattr", ctypes.c_uint32),
+    )
+
+
+_ATTR_BIT_MAP_COUNT = 5
+_ATTR_VOL_UUID = 0x80000000 | 0x00040000  # ATTR_VOL_INFO | ATTR_VOL_UUID
+
+
+def _macos_table() -> list[tuple[str, str, str, int]]:
+    """``(mount point, fstype, source, flags)`` of every mount; empty when
+    the system does not say."""
+    libc = ctypes.CDLL(None)
+    # On an Intel Mac the plain name is the old struct with 32-bit inodes.
+    getfsstat = getattr(libc, "getfsstat$INODE64", None) or libc.getfsstat
+    count = getfsstat(None, 0, _MNT_NOWAIT)
+    if count <= 0:
+        return []
+    table = (_Statfs * (count + 8))()  # room for one mounted in between
+    count = getfsstat(table, ctypes.sizeof(table), _MNT_NOWAIT)
+    return [
+        (
+            os.fsdecode(row.f_mntonname),
+            os.fsdecode(row.f_fstypename),
+            os.fsdecode(row.f_mntfromname),
+            row.f_flags,
+        )
+        for row in table[: max(count, 0)]
+    ]
+
+
+def _macos_uuid(path: str) -> str:
+    """The UUID of the volume mounted at ``path``; empty when it has none."""
+    wanted = _Attrlist(_ATTR_BIT_MAP_COUNT, 0, 0, _ATTR_VOL_UUID, 0, 0, 0)
+    answer = ctypes.create_string_buffer(4 + 16)  # the answer's length, then the UUID
+    failed = ctypes.CDLL(None).getattrlist(
+        os.fsencode(path), ctypes.byref(wanted), answer, len(answer), 0
+    )
+    raw = answer.raw[4:]
+    return "" if failed or not any(raw) else str(uuid_mod.UUID(bytes=raw)).upper()
+
+
+def macos_mounts(
+    table: Iterable[tuple[str, str, str, int]], uuid_of: Callable[[str], str]
+) -> list[Mount]:
+    """The filesystems worth searching in a ``_macos_table``, sorted by path:
+    ``/`` and every disk the Finder would show. Macs mount a volume at
+    ``/Volumes/<its name>``, so the mount point's name is its label too."""
+    rows = {path: (fstype, source, flags) for path, fstype, source, flags in table}
+    found = []
+    for path in sorted(rows):
+        fstype, source, flags = rows[path]
+        if fstype not in REAL_FSTYPES or _under(path, MACOS_SYSTEM_TREE):
+            continue
+        if path == "/":
+            # The snapshot at ``/`` gets another UUID with every system update.
+            uuid = uuid_of(MACOS_DATA if MACOS_DATA in rows else path)
+            found.append(Mount(path, NATIVE_LABEL, fstype, source, uuid))
+        elif not flags & _MNT_DONTBROWSE:
+            name = os.path.basename(path)
+            found.append(Mount(path, name, fstype, source, uuid_of(path), name))
+    return found
 
 
 # --- volume identity ----------------------------------------------------------
@@ -351,6 +476,8 @@ def _mounted_at(uuid: str, device: str | None) -> str | None:
     override = _override()
     if override is not None:
         return next((m.path for m in override if m.uuid == uuid), None)
+    if PLATFORM == MACOS:
+        return next((m.path for m in list_mounts() if m.uuid == uuid), None)
     if device is None:
         return None
     entries = _entries(_read_mountinfo())
@@ -365,7 +492,9 @@ def _mounted_at(uuid: str, device: str | None) -> str | None:
 def volume_state(uuid: str) -> str:
     """``mounted``, ``attached`` (the device is there and its filesystem is
     not mounted) or ``absent``, for the volume with this filesystem UUID.
-    Read from files only: ``DEV_BY_UUID`` and the mount table."""
+    Read from files only: ``DEV_BY_UUID`` and the mount table. macOS mounts
+    a drive when it is plugged in, and has no file that tells of one that was
+    ejected and left in: such a drive counts as absent there."""
     if not isinstance(uuid, str) or not _uuid(uuid):
         return ABSENT
     device = _device_of(uuid)
@@ -461,26 +590,39 @@ def mount_volume(
     With ``cancel``, the wait looks at the event every ``_POLL`` seconds;
     once it is set the child is terminated and ``MountFailed(CANCELLED)``
     raised (the TUI sets it when it quits during a mount). An event set
-    before the start starts nothing."""
+    before the start starts nothing.
+
+    On macOS it is ``diskutil mount <uuid>``, which looks for the drive
+    itself and says so when there is none."""
     if not isinstance(uuid, str) or not _uuid(uuid):
         raise MountFailed("that is not the id of a volume; nothing was mounted")
-    device = _device_of(uuid)
-    if device is None:
+    macos = PLATFORM == MACOS
+    device = None if macos else _device_of(uuid)
+    if device is None and not macos:
         raise MountFailed(f"no drive with the volume id {uuid} is attached")
     where = _mounted_at(uuid, device)
     if where is not None:
         return where
-    if shutil.which(UDISKSCTL) is None:
-        raise MountFailed(NOT_INSTALLED)
+    tool = DISKUTIL if macos else UDISKSCTL
+    missing = f"{DISKUTIL} was not found; mount the drive in Disk Utility"
+    if not macos:
+        missing = NOT_INSTALLED
+    if shutil.which(tool) is None:
+        raise MountFailed(missing)
     if cancel is not None and cancel.is_set():
         raise MountFailed(CANCELLED)
-    argv = [UDISKSCTL, "mount", "--block-device", os.path.join(DEV_BY_UUID, uuid)]
+    if macos:
+        if uuid.startswith("-"):  # never an option of the tool
+            raise MountFailed("that is not the id of a volume; nothing was mounted")
+        argv = [DISKUTIL, "mount", uuid]
+    else:
+        argv = [UDISKSCTL, "mount", "--block-device", os.path.join(DEV_BY_UUID, uuid)]
     try:
         proc = starter(argv)
     except FileNotFoundError:
-        raise MountFailed(NOT_INSTALLED) from None
+        raise MountFailed(missing) from None
     except OSError as exc:
-        raise MountFailed(f"{UDISKSCTL} could not be started: {exc.strerror or exc}") from exc
+        raise MountFailed(f"{tool} could not be started: {exc.strerror or exc}") from exc
     with _waiting_lock:
         _waiting.add(proc)
     try:
@@ -493,10 +635,10 @@ def mount_volume(
             _waiting.discard(proc)
     if proc.returncode != 0:
         reason = _last_line(err, out)
-        raise MountFailed(reason or f"{UDISKSCTL} failed (exit status {proc.returncode})")
+        raise MountFailed(reason or f"{tool} failed (exit status {proc.returncode})")
     where = _mounted_at(uuid, device)
     if where is None:
-        raise MountFailed(f"{UDISKSCTL} reported success, but the drive is not in the mount table")
+        raise MountFailed(f"{tool} reported success, but the drive is not in the mount table")
     return where
 
 

@@ -74,12 +74,33 @@ PRUNE = PruneList(
             ".venv",
             "miniforge",
             ".cache",
+            # macOS: opening it makes the system ask for access to the photos
+            "Photos Library.photoslibrary",
         }
     ),
     prefixes=("Program Files",),
     # A bare "Temp" may be a user folder; "AppData" and "Packages" hold stores.
-    path_suffixes=(("AppData", "Local", "Temp"),),
-    root_only=frozenset({"proc", "sys", "dev", "run", "tmp", "var", "usr", "nix"}),
+    path_suffixes=(
+        ("AppData", "Local", "Temp"),
+        # macOS: other apps' data (looking there makes the system ask the user
+        # for access), files that are fetched from a cloud when read, caches.
+        ("Library", "Containers"),
+        ("Library", "Group Containers"),
+        ("Library", "Application Support", "AddressBook"),
+        ("Library", "Calendars"),
+        ("Library", "Mail"),
+        ("Library", "Messages"),
+        ("Library", "Reminders"),
+        ("Library", "Safari"),
+        ("Library", "Mobile Documents"),
+        ("Library", "CloudStorage"),
+        ("Library", "Caches"),
+    ),
+    root_only=frozenset(
+        {"proc", "sys", "dev", "run", "tmp", "var", "usr", "nix"}
+        # macOS: the system, and what /tmp and /var are links to
+        | {"System", "private", "cores"}
+    ),
 )
 
 # Descended even when it is itself a store: it holds the Antigravity stores.

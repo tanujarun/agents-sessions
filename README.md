@@ -82,12 +82,13 @@ Not supported, and why:
   that is not this system's own; a tool that resumed there would write to it.
 - **Web and desktop-app history** (claude.ai, ChatGPT, Claude Desktop). Only what the
   command-line tools saved is read.
-- **Windows and macOS.** The engine is written to be portable, but the two platform
-  modules (`mounts.py`, `launch.py`) have a Linux implementation only.
+- **Windows.** The engine is written to be portable, but the two platform modules
+  (`mounts.py`, `launch.py`) have no Windows implementation. They have one for Linux and one
+  for [macOS](#macos).
 
 ## Requirements
 
-- Linux.
+- Linux or macOS.
 - Python 3.11, 3.12, 3.13 or 3.14. Every command but the TUI needs nothing else. The
   checkout's launcher, run by an older Python, says `agent-sessions needs Python 3.11 or
   newer` and exits 1.
@@ -142,6 +143,30 @@ python3 -m venv ~/.venvs/agent-sessions
 ```
 
 Without `[tui]` every command works except the TUI, which then says how to get Textual.
+
+### macOS
+
+The Python that comes with macOS is 3.9, too old. With Homebrew's:
+
+```sh
+brew install python@3.13
+PYTHON=python3.13 ./install.sh
+```
+
+The command itself can still be started by the old one: it goes on with the Python of `.venv`.
+What is different from Linux:
+
+- A session opens in a new window of Ghostty when the browser runs in Ghostty, else of
+  Terminal; `AGENT_SESSIONS_TERMINAL` still wins. The first time, macOS may ask whether the
+  terminal you are in may control the other one. The command is typed into your login shell,
+  so the window stays when the tool ends.
+- A full scan walks `/` and every disk under `/Volumes`. It leaves out the system, and under
+  `Library` the data of other apps, cloud files and caches. macOS may ask for access to
+  Documents, Desktop, Downloads or a removable disk; what is refused is counted as unreadable.
+- `mount` runs `diskutil mount`. A drive that was ejected and is still plugged in is shown as
+  absent, but `mount` finds it.
+- Reading a session on another drive updates its access time where that drive keeps them.
+- There is no desktop launcher and no desktop notification.
 
 ## Uninstall
 

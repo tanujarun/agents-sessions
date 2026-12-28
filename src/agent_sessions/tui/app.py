@@ -2693,9 +2693,9 @@ class MainScreen(_UiCalls, Screen):
         if session is None:
             return
         if session.origin == "native":
-            self.set_message("already on Linux; nothing to import")
+            self.set_message(f"already on {view.NATIVE_LABEL}; nothing to import")
         elif session.imported_as:
-            self.set_message("already imported; Enter resumes the Linux copy")
+            self.set_message(f"already imported; Enter resumes the {view.NATIVE_LABEL} copy")
         elif session.offline:
             self._start_refusal(session, "import")
         else:

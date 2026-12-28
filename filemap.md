@@ -201,6 +201,7 @@
   (a time the cache holds that `parse_ts` would not write is dropped on load and read again by the next scan)
 - `tests/test_base_helpers.py` — `iter_jsonl`, `open_sqlite_ro`, `parse_ts`, `clean_title`, warnings, model
 - `tests/test_mounts.py` — mountinfo parsing and filtering, env override, `find_mount`
+- `tests/test_macos.py` — the macOS mount table, volume ids, `diskutil mount`, terminal windows, pruning
 - `tests/test_volumes.py` — `mounts` on a fake `/dev/disk` tree and mount table: UUID and label of each
   mount, udev escapes, `identity_from_mount_point`, `volume_state`, `mount_volume` (the exact command,
   refusals before anything is run, the tool's failures, the timeout and the child's end, the cancel and the

@@ -4,7 +4,9 @@ The only module that starts a process. The Linux implementation opens a new
 terminal window through ``omarchy-launch-tui`` where that exists (it runs
 ``setsid uwsm-app -- xdg-terminal-exec --app-id=<id> -e <tool> <args>``),
 else through the first terminal it finds (``terminal_command``); the
-terminal inherits the working directory it was started in.
+terminal inherits the working directory it was started in. On macOS the
+window is one of Terminal's or Ghostty's, asked for with ``osascript``
+(``macos_terminal``).
 
 It also builds and runs the command that starts a tool as a new session
 which continues an old one (``plan_new``, ``launch_new``): the tool's own
@@ -31,6 +33,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -74,6 +77,29 @@ TERMINALS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("konsole", ("-e",)),
     ("xterm", ("-e",)),
 )
+# macOS: a window is asked for with an Apple event, and what runs in it is
+# typed into the user's own login shell there. That shell has the PATH the
+# tools are on, which a program started by the desktop has not, and it is
+# still there when the tool ends. The line is an argument of the script and
+# never part of its text.
+PLATFORM = sys.platform
+MACOS = "darwin"
+OSASCRIPT = "/usr/bin/osascript"
+_MAC_TERMINAL = """on run argv
+tell application "Terminal"
+do script (item 1 of argv)
+activate
+end tell
+end run"""
+_MAC_GHOSTTY = """on run argv
+tell application "Ghostty"
+new window with configuration {initial input:(item 1 of argv) & linefeed}
+activate
+end tell
+end run"""
+# Terminal types before the shell is there to read, and the terminal device
+# keeps no more than 1,024 bytes of such a line (MAX_CANON).
+MAC_LINE_MAX = 1000
 _RUN = ("-e",)  # what a terminal the table does not know is given (``$TERMINAL -e``)
 NOTIFIER = "notify-send"
 NOTIFY_ENV = "AGENT_SESSIONS_NOTIFY"  # "0" switches desktop notifications off
@@ -429,7 +455,25 @@ def _tell(reason: str) -> None:
         pass
 
 
-def terminal_command(app_id: str, argv: list[str]) -> list[str]:
+def macos_terminal(argv: list[str], cwd: str) -> list[str]:
+    """The command that opens a window on macOS and runs ``argv`` in ``cwd``
+    there: in Ghostty when this program runs in Ghostty (``$TERM_PROGRAM``),
+    else in Terminal, which every Mac has.
+
+    Raises ``LaunchFailed`` for a line that cannot be typed as it is: one
+    with a control character (the shell's line editor would act on it, quoted
+    or not) and one longer than ``MAC_LINE_MAX``."""
+    line = f"cd {shlex.quote(cwd)} && {shlex.join(argv)}"
+    if any(textsafe.unsafe(ch) for ch in line):
+        raise LaunchFailed("the folder's name holds a control character; no window was opened")
+    if len(os.fsencode(line)) > MAC_LINE_MAX:
+        raise LaunchFailed("the command is too long to be typed into a new window")
+    ghostty = os.environ.get("TERM_PROGRAM", "").lower() == "ghostty"
+    script = _MAC_GHOSTTY if ghostty else _MAC_TERMINAL
+    return [OSASCRIPT, *(word for row in script.splitlines() for word in ("-e", row)), line]
+
+
+def terminal_command(app_id: str, argv: list[str], cwd: str | None = None) -> list[str]:
     """The command that opens a terminal window and runs ``argv`` in it.
 
     The first of these that is there:
@@ -438,6 +482,7 @@ def terminal_command(app_id: str, argv: list[str]) -> list[str]:
        the way a shell splits words, ``shlex.split``; no shell runs it);
        ``argv`` is added at its end. It is a decision, not a hint: when it
        cannot be split or its program is not found, that is the failure;
+       on macOS, without it, ``macos_terminal`` and none of the following;
     2. ``omarchy-launch-tui --app-id=<app_id> ...``, this desktop's launcher;
     3. ``xdg-terminal-exec --app-id=<app_id> -- ...``, the desktop's default
        terminal. The form is the usage line of its ``--help`` (0.14.3:
@@ -449,8 +494,14 @@ def terminal_command(app_id: str, argv: list[str]) -> list[str]:
 
     Only the first three give the window the tool's ``app_id``. Raises
     ``LaunchFailed`` when there is none, naming the variable that settles it.
-    Files only (``shutil.which``); nothing is started.
+    Files only (``shutil.which``); nothing is started. ``cwd`` is the folder
+    the tool is to start in (default: the current one). Only macOS needs it
+    in the command: everywhere else the window inherits it.
     """
+    if PLATFORM == MACOS and not os.environ.get(TERMINAL_ENV, "").strip():
+        found = macos_terminal(argv, cwd or os.getcwd())
+        _log.debug("launch: the window is opened with %s", OSASCRIPT)
+        return found
     found = _terminal_command(app_id, argv)
     _log.debug("launch: the window is opened with %s", found[: len(found) - len(argv)])
     return found
@@ -610,7 +661,7 @@ def plan(
     cwd, note = _directory(session, provider)
     if here:
         return LaunchPlan(cwd, argv, list(argv), note)
-    return LaunchPlan(cwd, argv, terminal_command(provider.app_id, argv), note)
+    return LaunchPlan(cwd, argv, terminal_command(provider.app_id, argv, cwd), note)
 
 
 @dataclass
@@ -707,7 +758,7 @@ def plan_new(
         cwd = fsutil.existing_folder(folder, "the folder to start in")
     except ValueError as exc:
         raise LaunchFailed(str(exc)) from None
-    command = list(argv) if here else terminal_command(tool.app_id, argv)
+    command = list(argv) if here else terminal_command(tool.app_id, argv, cwd)
     return ContinuePlan(cwd, argv, command, None, prompt, handoff)
 
 
@@ -808,6 +859,7 @@ __all__ = [
     "handoff_session",
     "launch",
     "launch_new",
+    "macos_terminal",
     "plan",
     "plan_new",
     "terminal_command",

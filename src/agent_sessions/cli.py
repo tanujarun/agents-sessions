@@ -397,7 +397,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = command(
         "mount",
         "Mount a drive whose sessions are listed as offline, then scan it. The mount is "
-        "`udisksctl mount`; when it needs a password, the desktop asks for it.",
+        "`udisksctl mount` (`diskutil mount` on macOS); when it needs a password, the desktop "
+        "asks for it.",
         _examples(
             f"{PROG} status",
             "    the remembered drives, with their letters and volume ids",

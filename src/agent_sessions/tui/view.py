@@ -19,6 +19,7 @@ from datetime import datetime, tzinfo
 from typing import Any, Protocol
 
 from .. import fmt, search, textsafe
+from ..mounts import NATIVE_LABEL
 
 APP_TITLE = "agent-sessions"
 ELLIPSIS = "…"
@@ -841,7 +842,7 @@ def verdict_text(session: SessionLike, verdict: Verdict | None) -> str:
     if session.origin == "native":
         return EMPTY
     if session.imported_as:
-        return "already imported; Enter resumes the Linux copy"
+        return f"already imported; Enter resumes the {NATIVE_LABEL} copy"
     if verdict is None:
         return f"checking{ELLIPSIS}"
     reason = clean(verdict.reason or "").strip()
@@ -1016,8 +1017,8 @@ def confirm_prompt(title: str, where: str, width: int | None = None) -> str:
     drive = drive_of(where)
     return fit_first(
         (
-            f'Import "{clip(title, 40)}" from {drive} to Linux?  [y] yes  [n] no',
-            f"Import from {drive} to Linux?  [y] yes  [n] no",
+            f'Import "{clip(title, 40)}" from {drive} to {NATIVE_LABEL}?  [y] yes  [n] no',
+            f"Import from {drive} to {NATIVE_LABEL}?  [y] yes  [n] no",
             "Import?  [y] yes  [n] no",
             "Import? [y] [n]",
         ),
@@ -1493,7 +1494,7 @@ HELP = (
     ("1-9, 0", "provider by number; 0 is All"),
     ("Enter", "resume in a new terminal window and quit; a session on another drive asks first"),
     ("o", "the same, and stay here"),
-    ("i", "import a session from another drive to Linux (asks y/n)"),
+    ("i", f"import a session from another drive to {NATIVE_LABEL} (asks y/n)"),
     ("t", "import it into a folder you choose (Tab completes, ~ is your home folder)"),
     ("c", "continue as a new session: choose the tool and the folder; asks before it starts"),
     ("u", "undo an import: remove the imported copy (asks y/n)"),

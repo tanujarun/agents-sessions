@@ -46,6 +46,9 @@ from agent_sessions.providers.claude import Claude
 A = "aaaaaaaa-0000-4000-8000-0000000000aa"
 MIB = 1024 * 1024
 GIB = 1024 * MIB
+# A hole no scan could read to its end. On APFS, os.truncate with one of 1 PiB sat in the
+# kernel for a quarter of an hour, where no signal ends it; one of 1 TiB is made at once.
+HUGE = 1024 * GIB if sys.platform == "darwin" else 1024**5
 PROC = os.path.exists("/proc/self/status")
 # A scan in a child that prints what it found and what it cost.
 DRIVER = """
@@ -228,7 +231,7 @@ class SparseFileTest(unittest.TestCase):
         return time.monotonic() - started, json.loads(out)
 
     def test_a_scan_ends_within_seconds_and_says_so(self):
-        for size in (16 * GIB, 1024**5):  # the audit's: 4 s, and three days
+        for size in (16 * GIB, HUGE):  # the audit's: 4 s, and three days
             with self.subTest(size=size):
                 self.hole(size)
                 took, summary = self.scan_in_a_child("scan", "--deep", "--json")
@@ -247,7 +250,7 @@ class SparseFileTest(unittest.TestCase):
         self.assertLess(took, 5)
 
     def test_list_and_show_end_too(self):
-        self.hole(1024**5)
+        self.hole(HUGE)
         started = time.monotonic()
         children = [launcher_child("list", "--json")]  # no cache yet: it scans by itself
         ((code, out, err),) = finish(self, children, timeout=CHILD_TIMEOUT)
@@ -268,7 +271,7 @@ class SparseFileTest(unittest.TestCase):
         """Before, a cancel was looked at between two candidates only: the
         scan went on until the file was read. With a budget that the read
         cannot reach in this test's time, only the cancel can end it."""
-        self.hole(1024**5)
+        self.hole(HUGE)
         cancel = threading.Event()
         done: list = []
 
@@ -291,7 +294,7 @@ class SparseFileTest(unittest.TestCase):
         self.assertEqual((summary["sessions"], summary["parsed"]), (0, 0))
         # Nothing was cached of the read that was cut short: the next scan
         # reads the file, to the budget this time.
-        os.truncate(self.path, os.path.getsize(self.path) - 1024**5 + 8 * MIB)
+        os.truncate(self.path, os.path.getsize(self.path) - HUGE + 8 * MIB)
         summary = api.scan(deep=False)
         self.assertEqual(
             (summary["cancelled"], summary["sessions"], summary["parsed"]), (False, 1, 1)
@@ -300,7 +303,7 @@ class SparseFileTest(unittest.TestCase):
     def test_a_cancel_keeps_what_the_cache_had(self):
         api.scan(deep=True)
         self.assertEqual(len(api.load_index().sessions), 1)
-        self.hole(1024**5)  # the file changed: its cached parse no longer stands
+        self.hole(HUGE)  # the file changed: its cached parse no longer stands
         cancel = threading.Event()
         threading.Timer(0.3, cancel.set).start()
         with mock.patch.object(base, "FILE_READ_MAX", 64 * GIB):

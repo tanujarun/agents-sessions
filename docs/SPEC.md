@@ -211,7 +211,9 @@ the modules behind it.
    `SteamLibrary`, `XboxGames`, `_cacache`, `npm-cache`, `.cargo`, `.rustup`,
    `.pnpm-store`, `.npm`, `__pycache__`, `.venv`, `miniforge`, the path
    `AppData/Local/Temp` (never a bare `Temp`; never `AppData` or `Packages`), `/proc`, `/sys`, `/dev`, `/run` (except the
-   mounts under `/run/media`), `/tmp`, `/var`, `/usr`, `/nix`, caches. The prune
+   mounts under `/run/media`), `/tmp`, `/var`, `/usr`, `/nix`, caches; of macOS `/System`,
+   `/private`, `/cores`, the Photos library, and under a `Library` other apps' data
+   (`Containers`, `Mail`, ...), cloud files and `Caches`. The prune
    list is data, in one place. A confirmed store is not descended, with one
    exception: a `.gemini` directory is always descended (it holds the
    Antigravity stores), store or not. A Claude store whose path has a segment

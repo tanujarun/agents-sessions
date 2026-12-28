@@ -3,7 +3,7 @@
 #   1. ./.venv with the pinned Textual (requirements-tui.txt), for the TUI
 #   2. ~/.local/bin/agent-sessions -> bin/agent-sessions
 #   3. the desktop launcher in ~/.local/share/applications
-#      ($XDG_DATA_HOME/applications when that names an absolute path)
+#      ($XDG_DATA_HOME/applications when that names an absolute path); not on macOS
 # Nothing is installed system-wide. ./uninstall.sh takes 2 and 3 back.
 #
 # What the tools this script runs write besides those three: pip keeps its
@@ -181,6 +181,11 @@ case ":${PATH:-}:" in
 esac
 
 # --- 3. the desktop launcher ---------------------------------------------------
+
+# macOS has no use for a .desktop file.
+if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+  exit 0
+fi
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
   desktop-file-validate "$desktop" || die "$desktop is not a valid desktop file"

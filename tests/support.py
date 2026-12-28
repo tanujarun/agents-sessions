@@ -18,7 +18,15 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from agent_sessions import launch, logs, mounts, providers  # noqa: E402
+from agent_sessions import mounts  # noqa: E402
+
+# The suite is written against the Linux implementation and what it calls this
+# system. On a Mac it still tests that one (test_macos.py has the macOS one):
+# set before any module takes the name over with ``from .mounts import``.
+mounts.PLATFORM = "linux"
+mounts.NATIVE_LABEL = "Linux"
+
+from agent_sessions import launch, logs, providers  # noqa: E402
 from agent_sessions.fsutil import home  # noqa: E402
 from agent_sessions.model import Candidate, Session  # noqa: E402
 from agent_sessions.providers.base import (  # noqa: E402
@@ -65,6 +73,7 @@ def _no_mount(argv):
 # ``udisksctl``. A test of ``mounts.mount_volume`` puts its own recorder here
 # (``FakeDisks``).
 mounts.starter = _no_mount
+launch.PLATFORM = "linux"  # as for ``mounts`` above
 
 
 def write_jsonl(path, records) -> Path:
